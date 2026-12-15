@@ -8,15 +8,19 @@
 //! The trait expects an asynchronous interaction, but it also provides tools to spawn blocking
 //! clients in a pool and expose them to an asynchronous environment, making them compatible with
 //! Mint.
+use std::collections::HashMap;
 use std::fmt::Debug;
+use std::str::FromStr;
 
 use async_trait::async_trait;
 use cdk_common::database::{self, DbTransactionFinalizer, Error, MintDatabase};
-use cdk_common::QuoteId;
+use cdk_common::mint::KeysetTotals;
+use cdk_common::{Amount, Id, QuoteId};
 
 use crate::common::migrate;
 use crate::database::{DatabaseExecutor, SqlBackend, SqlTransaction};
-use crate::stmt::query;
+use crate::stmt::{query, Column};
+use crate::{column_as_number, column_as_string, unpack_into};
 
 mod auth;
 mod completed_operations;
@@ -171,6 +175,26 @@ where
     }
 }
 
+fn sql_row_to_keyset_totals(row: Vec<Column>) -> Result<(Id, KeysetTotals), Error> {
+    unpack_into!(
+        let (
+            keyset_id, issued, redeemed, fees_collected
+        ) = row
+    );
+
+    let issued: u64 = column_as_number!(issued);
+    let redeemed: u64 = column_as_number!(redeemed);
+    let fees_collected: u64 = column_as_number!(fees_collected);
+    Ok((
+        column_as_string!(keyset_id, Id::from_str, Id::from_bytes),
+        KeysetTotals {
+            issued: Amount::from(issued),
+            redeemed: Amount::from(redeemed),
+            fees_collected: Amount::from(fees_collected),
+        },
+    ))
+}
+
 #[async_trait]
 impl<RM> MintDatabase<Error> for SQLMintDatabase<RM>
 where
@@ -184,6 +208,27 @@ where
         &self,
     ) -> Result<Box<dyn database::MintTransaction<Error> + Send + Sync>, Error> {
         Self::begin_transaction_from_pool(&self.pool).await
+    }
+
+    async fn get_keyset_totals(&self) -> Result<HashMap<Id, KeysetTotals>, Error> {
+        // One statement, so all counters come from the same committed state.
+        let conn = self.pool.acquire().await?;
+        query(
+            r#"
+            SELECT
+                keyset_id,
+                total_issued,
+                total_redeemed,
+                fee_collected
+            FROM
+                keyset_amounts
+            "#,
+        )?
+        .fetch_all(&conn)
+        .await?
+        .into_iter()
+        .map(sql_row_to_keyset_totals)
+        .collect()
     }
 }
 

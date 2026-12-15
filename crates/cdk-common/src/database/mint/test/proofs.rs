@@ -643,6 +643,76 @@ where
     assert!(total >= Amount::from(300));
 }
 
+/// Test that keyset totals return the issued, redeemed and fee counters of each keyset
+pub async fn get_keyset_totals<DB>(db: DB)
+where
+    DB: Database<Error> + KeysDatabase<Err = Error>,
+{
+    use std::collections::HashMap;
+
+    use cashu::BlindSignature;
+
+    use crate::mint::KeysetTotals;
+
+    let keyset_id = setup_keyset(&db).await;
+    let issued_only = Id::from_str("001711afb1de20cb").unwrap();
+    let signature = |amount: u64, keyset_id: Id| BlindSignature {
+        amount: Amount::from(amount),
+        keyset_id,
+        c: SecretKey::generate().public_key(),
+        dleq: None,
+    };
+    let proof = Proof {
+        amount: Amount::from(40),
+        keyset_id,
+        secret: Secret::generate(),
+        c: SecretKey::generate().public_key(),
+        witness: None,
+        dleq: None,
+        p2pk_e: None,
+    };
+    let operation = Operation::new_swap(Amount::from(100), Amount::from(40), Amount::from(2));
+
+    // Outputs, spent inputs and the fee in one transaction, like a swap
+    let mut tx = Database::begin_transaction(&db).await.unwrap();
+    tx.add_blind_signatures(
+        &[
+            SecretKey::generate().public_key(),
+            SecretKey::generate().public_key(),
+        ],
+        &[signature(100, keyset_id), signature(50, issued_only)],
+        None,
+    )
+    .await
+    .unwrap();
+    let mut proofs = tx.add_proofs(vec![proof], None, &operation).await.unwrap();
+    tx.update_proofs_state(&mut proofs, State::Spent)
+        .await
+        .unwrap();
+    tx.add_completed_operation(&operation, &HashMap::from([(keyset_id, Amount::from(2))]))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let totals = db.get_keyset_totals().await.unwrap();
+    assert_eq!(totals.len(), 2);
+    assert_eq!(
+        totals[&keyset_id],
+        KeysetTotals {
+            issued: Amount::from(100),
+            redeemed: Amount::from(40),
+            fees_collected: Amount::from(2),
+        }
+    );
+    assert_eq!(
+        totals[&issued_only],
+        KeysetTotals {
+            issued: Amount::from(50),
+            ..Default::default()
+        }
+    );
+}
+
 /// Test get proof ys by quote id
 pub async fn get_proof_ys_by_quote_id<DB>(db: DB)
 where

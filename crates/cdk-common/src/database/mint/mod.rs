@@ -788,6 +788,12 @@ pub trait Database<Error>:
 
     /// Begins a transaction
     async fn begin_transaction(&self) -> Result<Box<dyn Transaction<Error> + Send + Sync>, Error>;
+
+    /// Get the issued, redeemed and fee counters of every keyset with recorded activity
+    ///
+    /// The counters are read together, so they reflect one committed state: a swap
+    /// that commits mid-read never shows its outputs without its inputs.
+    async fn get_keyset_totals(&self) -> Result<HashMap<Id, mint::KeysetTotals>, Error>;
 }
 
 /// Type alias for Mint Database

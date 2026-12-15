@@ -1277,6 +1277,31 @@ impl TryFrom<MintQuote> for MintQuoteOnchainResponse<QuoteId> {
     }
 }
 
+/// Cumulative accounting counters of a keyset
+///
+/// The counters grow with every swap, so they measure activity, not payment
+/// volume. Outstanding ecash is `issued - redeemed`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeysetTotals {
+    /// Value of every blind signature issued, including swap outputs and melt change
+    pub issued: Amount,
+    /// Value of every proof spent, including swap and melt inputs
+    pub redeemed: Amount,
+    /// Input fees collected
+    pub fees_collected: Amount,
+}
+
+/// Accounting counters of a keyset the mint knows
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MintKeysetTotals {
+    /// Keyset [`Id`]
+    pub id: Id,
+    /// Keyset [`CurrencyUnit`]
+    pub unit: CurrencyUnit,
+    /// Cumulative counters, zero for a keyset with no recorded activity
+    pub totals: KeysetTotals,
+}
+
 /// Mint Keyset Info
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MintKeySetInfo {

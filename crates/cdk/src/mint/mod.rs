@@ -49,7 +49,7 @@ mod tasks;
 mod verification;
 
 pub use builder::{KeysetRotation, MintBuilder, MintMeltLimits, UnitConfig};
-pub use cdk_common::mint::{MeltQuote, MintKeySetInfo, MintQuote};
+pub use cdk_common::mint::{KeysetTotals, MeltQuote, MintKeySetInfo, MintKeysetTotals, MintQuote};
 pub use cdk_common::mint_quote::{MintQuoteRequest, MintQuoteResponse};
 pub use issue::MintInput;
 pub use melt::PendingMelt;
@@ -1855,6 +1855,44 @@ impl Mint {
                 total_redeemed.entry(keyset.id).or_default();
             }
             Ok(total_redeemed)
+        }
+        .await;
+
+        #[cfg(feature = "prometheus")]
+        {
+            metrics.record(result.is_ok());
+        }
+
+        result
+    }
+
+    /// Get the issued, redeemed and fee totals of each keyset
+    ///
+    /// Fails with [`Error::KeysetUnknown`] for totals of a keyset not loaded yet
+    #[instrument(skip_all)]
+    pub async fn keyset_totals(&self) -> Result<Vec<MintKeysetTotals>, Error> {
+        #[cfg(feature = "prometheus")]
+        let metrics = MintMetricGuard::new("keyset_totals");
+
+        let result = async {
+            let mut totals = self.localstore.get_keyset_totals().await?;
+            let mut keyset_totals = Vec::new();
+            for keyset in self.keysets.load().iter() {
+                let keyset_total = totals.remove(&keyset.id).unwrap_or_default();
+                if keyset.unit != CurrencyUnit::Auth {
+                    keyset_totals.push(MintKeysetTotals {
+                        id: keyset.id,
+                        unit: keyset.unit.clone(),
+                        totals: keyset_total,
+                    });
+                }
+            }
+
+            if let Some(id) = totals.into_keys().next() {
+                return Err(Error::KeysetUnknown(id));
+            }
+
+            Ok(keyset_totals)
         }
         .await;
 
@@ -3883,5 +3921,46 @@ mod tests {
         for (proof, y) in proofs.iter().zip(verification.ys()) {
             assert_eq!(proof.y().unwrap(), *y);
         }
+    }
+
+    async fn record_issued(mint: &Mint, keyset_id: Id) {
+        use cdk_common::nuts::SecretKey;
+
+        let signature = BlindSignature {
+            amount: Amount::from(50),
+            keyset_id,
+            c: SecretKey::generate().public_key(),
+            dleq: None,
+        };
+        let mut tx = mint.localstore.begin_transaction().await.unwrap();
+        tx.add_blind_signatures(&[SecretKey::generate().public_key()], &[signature], None)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn keyset_totals_reject_totals_of_unloaded_keysets() {
+        let mint = create_test_mint().await.unwrap();
+        let unloaded = Id::from_str("001711afb1de20cb").unwrap();
+        record_issued(&mint, unloaded).await;
+
+        assert!(matches!(
+            mint.keyset_totals().await,
+            Err(Error::KeysetUnknown(id)) if id == unloaded
+        ));
+    }
+
+    #[tokio::test]
+    async fn keyset_totals_skip_auth_keysets() {
+        let mint = create_test_mint().await.unwrap();
+        let auth = mint
+            .rotate_keyset(CurrencyUnit::Auth, vec![1], 0, true, None)
+            .await
+            .unwrap();
+        record_issued(&mint, auth.id).await;
+
+        let totals = mint.keyset_totals().await.unwrap();
+        assert!(totals.iter().all(|keyset| keyset.id != auth.id));
     }
 }
